@@ -30,6 +30,39 @@ jobs:
         run: npx --yes @capacitor/assets generate --android --iconBackgroundColor '#0d0d11' --iconBackgroundColorDark '#0d0d11'
       - name: Copiar juego al proyecto
         run: npx cap sync android
+      - name: Firma fija y versión creciente (permite actualizar sin desinstalar)
+        env:
+          SIGNING_KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_B64 }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: |
+          set -e
+          if [ -n "$SIGNING_KEYSTORE_B64" ]; then
+            echo "$SIGNING_KEYSTORE_B64" | tr -d '\r\n' | base64 -d > /tmp/fixed.p12
+            STORE_PW="$(printf '%s' "$SIGNING_STORE_PASSWORD" | tr -d '\r\n')"
+            KEY_PW="$(printf '%s' "${SIGNING_KEY_PASSWORD:-$STORE_PW}" | tr -d '\r\n')"
+            SRC_ALIAS="$(keytool -list -keystore /tmp/fixed.p12 -storepass "$STORE_PW" 2>/dev/null | awk -F',' '/PrivateKeyEntry/ {print $1; exit}' | xargs || true)"
+            if [ -z "$SRC_ALIAS" ]; then SRC_ALIAS="$(printf '%s' "$SIGNING_KEY_ALIAS" | tr -d '\r\n')"; fi
+            mkdir -p ~/.android
+            rm -f ~/.android/debug.keystore
+            keytool -importkeystore -noprompt \
+              -srckeystore /tmp/fixed.p12 -srcstoretype PKCS12 -srcstorepass "$STORE_PW" \
+              -srcalias "$SRC_ALIAS" -srckeypass "$KEY_PW" \
+              -destkeystore ~/.android/debug.keystore -deststoretype JKS -deststorepass android \
+              -destalias androiddebugkey -destkeypass android
+            rm -f /tmp/fixed.p12
+            echo "Firma fija instalada en ~/.android/debug.keystore."
+          else
+            echo "::warning::Falta SIGNING_KEYSTORE_B64; se usa clave debug efímera."
+          fi
+          VC=$((100 + ${{ github.run_number }}))
+          if [ -f "android/app/build.gradle" ]; then
+            sed -i -E "s/versionCode[[:space:]]+[0-9]+/versionCode $VC/" "android/app/build.gradle"
+            sed -i -E "s/versionName[[:space:]]+\"[^\"]+\"/versionName \"1.0.$VC\"/" "android/app/build.gradle"
+            grep -nE "versionCode|versionName" "android/app/build.gradle" || true
+          fi
+
       - name: Compilar APK
         run: |
           cd android
